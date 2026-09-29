@@ -181,6 +181,25 @@ export async function tree(ref) {
   return res.json();
 }
 
+/** Every tag's name. A release is a tag, so this is the list of releases, and one call. */
+export async function tagNames() {
+  const res = await request(`${base()}/git/matching-refs/tags`, 'application/vnd.github+json');
+  return (await res.json()).map((entry) => entry.ref.replace(/^refs\/tags\//, ''));
+}
+
+/**
+ * One file as it is at a ref: its blob sha, and its bytes base64 in `content`
+ * when it is under 1 MB. What a tag holds cannot change — a pushed tag is
+ * never moved — so the caller keeps the answer for the session.
+ */
+export async function fileAt(path, ref) {
+  const res = await request(
+    `${base()}/contents/${path.split('/').map(encodeURIComponent).join('/')}?ref=${encodeURIComponent(ref)}`,
+    'application/vnd.github+json',
+  );
+  return res.json();
+}
+
 /** Raw bytes of a blob. Blobs are content-addressed, so callers can cache forever. */
 export async function blob(sha) {
   const res = await request(`${base()}/git/blobs/${sha}`, 'application/vnd.github.raw', {

@@ -91,8 +91,9 @@ async function commit(message, files) {
 
 /**
  * Sets `imageId` on an object, in the place the repository already puts it:
- * before `screens` on an item, before `items` on a release collection, and
- * last on a screen or a step — which is where those already carry it.
+ * before `screens` on an item, before `contentIds` on a card in
+ * content-structure.json, and last on a screen or a step — which is where
+ * those already carry it.
  */
 export function setImageId(target, value) {
   const before = Object.entries(target);
@@ -104,7 +105,7 @@ export function setImageId(target, value) {
   const rebuilt = [];
   let placed = false;
   for (const [key, existing] of before) {
-    if (!placed && (key === 'screens' || key === 'items')) {
+    if (!placed && (key === 'screens' || key === 'contentIds')) {
       rebuilt.push(['imageId', value]);
       placed = true;
     }

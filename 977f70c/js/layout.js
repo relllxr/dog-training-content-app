@@ -13,7 +13,7 @@ export const APP_CONTENT = 'app_content';
 export const LAYOUT = {
   /** `<id>.json`, flat — the file name is the id. */
   items: 'app_content/jsons',
-  /** Built from the newest release by tools/build-structure.mjs, committed. */
+  /** What the app shows: programs and the Library tab. Written by hand, committed, tagged. */
   structure: 'app_content/content-structure.json',
   /** By the kind of slot a picture fills. See docs/assets.md. */
   images: {
@@ -22,6 +22,18 @@ export const LAYOUT = {
     preview: 'app_content/Images/Previews',
     card: 'app_content/Images/troubleshooting',
   },
-  /** Composition. Not pulled by the app: content-structure.json is built from it. */
-  releases: 'releases',
 };
+
+/**
+ * The two pictures an item is listed and opened with, as the names that follow
+ * `preview_` and that sit in `infoscreen/`.
+ *
+ * An article or a command names its cover in `imageId`, and its preview is
+ * found by its id alone. A quiz has no cover — its info screen is drawn by the
+ * app — and its `imageId` names the preview instead, one picture that every
+ * quiz shares: `quiz_p1`, stored as `Previews/preview_quiz_p1`.
+ */
+export function itemPictures(item) {
+  if (item.type === 'quiz') return { cover: null, preview: item.imageId ?? null };
+  return { cover: item.imageId ?? null, preview: item.id };
+}

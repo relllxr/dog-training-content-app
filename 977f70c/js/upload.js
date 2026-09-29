@@ -171,7 +171,7 @@ async function open(slot, file) {
 }
 
 function fill(dialog, panel, slot, picture) {
-  const fixed = slot.kind === 'preview'; // a preview's name is its item's id
+  const fixed = slot.kind === 'preview'; // a preview's name is its item's id, or the quiz preview's own
 
   // The name the dropped file carries wins over the one already in the JSON.
   // Dropping a file onto a slot that has a picture is most often a correction —
@@ -263,7 +263,9 @@ function fill(dialog, panel, slot, picture) {
 
   function paint() {
     const value = name();
-    const valid = NAME.test(value);
+    // A fixed name is not the designer's to get wrong, and the quiz preview's
+    // — quiz_p1, as the app already has it — is not kebab-case.
+    const valid = fixed || NAME.test(value);
     commit.disabled = !valid;
     problem.textContent = value && !valid ? 'Lowercase words joined by single hyphens: boy-luring-stand.' : '';
 
@@ -274,7 +276,6 @@ function fill(dialog, panel, slot, picture) {
       slot.file && value !== slot.imageId
         ? el('li', {}, el('code', { text: slot.file }), ' — ', el('code', { text: `"imageId": "${value}"` }))
         : null,
-      slot.file && value !== slot.imageId ? rebuiltLine(slot) : null,
     );
 
     const said = [];
@@ -324,8 +325,6 @@ function fill(dialog, panel, slot, picture) {
     }
 
     try {
-      const structure = before && data.structureFile(slot.rel);
-      if (structure) files.push(structure);
       const { sha, entries } = await write.commitFiles(message(slot, value, picture, replacing), files);
       data.applyCommit(sha, entries);
       dialog.close();
@@ -374,10 +373,6 @@ async function unlink(slot) {
   const panel = el('div', { class: 'dlg-body' }, el('p', { class: 'muted', text: 'Looking for other uses…' }));
   const dialog = modal(`Unlink ${imageId}?`, `from ${slot.what}`, panel);
 
-  // A card can be named in any release, and "nothing else points at it" is only
-  // true if all of them have been read. They are a few cached blobs.
-  if (kind === 'card') await Promise.all(data.releases().map((id) => data.release(id).catch(() => null)));
-
   const stem = data.assetStem(kind, imageId);
   const folder = stem.slice(0, stem.lastIndexOf('/') + 1);
   const drawn = ['@2x', '@3x'].map((density) => `${stem}${density}.png`).filter((path) => data.hasFile(path));
@@ -418,7 +413,6 @@ async function unlink(slot) {
       { class: 'dlg-plan' },
       el('li', {}, el('code', { text: slot.file })),
       el('li', { class: 'dlg-removed' }, el('code', { text: `- "imageId": "${imageId}"` })),
-      rebuiltLine(slot),
       drawn.length
         ? drawn.map((path) => el('li', { class: 'dlg-stays' }, el('code', { text: path }), ' stays'))
         : el('li', { class: 'dlg-stays' }, 'no file by this name in ', el('code', { text: folder })),
@@ -448,9 +442,7 @@ async function unlink(slot) {
       before = write.unsetImageId(slot.target);
       const text = write.serialize(doc);
       const file = { path: slot.file, text, json: doc, bytes: new TextEncoder().encode(text).buffer };
-      const structure = data.structureFile(slot.rel);
-      const files = structure ? [file, structure] : [file];
-      const { sha, entries } = await write.commitFiles(unlinkMessage(slot, folder, drawn.length > 0), files);
+      const { sha, entries } = await write.commitFiles(unlinkMessage(slot, folder, drawn.length > 0), [file]);
       data.applyCommit(sha, entries);
       dialog.close();
       window.dispatchEvent(new CustomEvent('pawzi:committed', { detail: { sha } }));
@@ -463,12 +455,6 @@ async function unlink(slot) {
       confirm.disabled = false;
     }
   }
-}
-
-/** The line a dialog adds when the commit carries content-structure.json as well. */
-function rebuiltLine(slot) {
-  const structure = slot.rel && data.structureFile(slot.rel);
-  return structure ? el('li', {}, el('code', { text: structure.path }), ` — rebuilt from ${slot.rel.id}`) : null;
 }
 
 /** Same voice as an upload: what came off where in the subject, what did not in the body. */

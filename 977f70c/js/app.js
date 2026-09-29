@@ -1,7 +1,8 @@
 // Boot, chrome and routing.
 //
 // Routes carry the release, so a link to a screen is a link to that screen in
-// that release: #/v1.10/, #/v1.10/explore, #/v1.10/c/<key>, #/v1.10/i/<id>.
+// that release: #/v1.10/, #/v1.10/explore, #/v1.10/c/<key>, #/v1.10/i/<id>. A
+// release is a tag; #/main/ is the branch, where the next one is prepared.
 
 import * as gh from './gh.js';
 import * as data from './data.js';
@@ -10,7 +11,7 @@ import * as comments from './comments.js';
 import * as thread from './thread.js';
 import * as who from './who.js';
 import * as views from './views.js';
-import { mobileItemView } from './mobile.js';
+import { mobileItemView, hasMobileView } from './mobile.js';
 import { el } from './views.js';
 import { SLUG, REF, BUILD } from '../config.js';
 
@@ -42,17 +43,20 @@ const href = (releaseId) => (path, params) => {
 
 // ------------------------------------------------------------------- chrome
 
-function chrome(active) {
+function chrome(active, item) {
+  const option = (id) => el('option', { value: id, selected: id === state.rel.id }, id);
+  const [branch, ...tags] = data.releases();
   const releaseSelect = el(
     'select',
     {
       class: 'release',
-      title: 'Release',
+      title: 'The branch, where the next release is prepared, or a release tag, as it shipped',
       onchange: (e) => {
         location.hash = `#/${e.target.value}/`;
       },
     },
-    data.releases().map((id) => el('option', { value: id, selected: id === state.rel.id }, id)),
+    el('optgroup', { label: 'Branch' }, option(branch)),
+    tags.length ? el('optgroup', { label: 'Releases' }, tags.map(option)) : null,
   );
 
   const tab = (label, path) =>
@@ -76,7 +80,7 @@ function chrome(active) {
     el(
       'div',
       { class: 'chrome-right' },
-      modeSwitch(active),
+      modeSwitch(item),
       // Notes are an addition, so their absence is said once and quietly
       // rather than by a disabled button on every card explaining itself.
       comments.available()
@@ -124,8 +128,12 @@ function chrome(active) {
   );
 }
 
-function modeSwitch(active) {
-  const onItem = active === null;
+/**
+ * Only item pages have mockups, and not every item: a quiz has none yet. `item`
+ * is the item on the page, or null anywhere else.
+ */
+function modeSwitch(item) {
+  const onItem = Boolean(item) && hasMobileView(item);
   const pick = (value, label, title) =>
     el('button', {
       class: `mode${mode() === value ? ' mode-on' : ''}`,
@@ -143,7 +151,7 @@ function modeSwitch(active) {
     'div',
     {
       class: `mode-switch${onItem ? '' : ' mode-idle'}`,
-      title: onItem ? '' : 'Mobile view applies to an item page',
+      title: onItem ? '' : item ? `A ${item.type} has no Mobile View yet` : 'Mobile view applies to an item page',
     },
     el('span', { class: 'muted mode-label', text: 'View mode:' }),
     el('div', { class: 'mode-buttons' }, pick('crm', 'CRM'), pick('mobile', 'Mobile')),
@@ -215,13 +223,26 @@ async function route({ keepScroll = false } = {}) {
   if (!state.rel) return;
   const { release, rest, params } = parseHash();
 
-  if (release !== state.rel.id) {
-    if (release && data.releases().includes(release)) {
-      state.rel = await data.release(release);
-    } else {
-      location.replace(`#/${state.rel.id}/`);
-      return;
-    }
+  if (!release || !data.releases().includes(release)) {
+    location.replace(`#/${release === state.rel.id ? data.ref() : state.rel.id}/`);
+    return;
+  }
+  // Read every time rather than kept: on the branch a card picture written a
+  // moment ago is in the file this is read from, and a tag is kept by data.js.
+  try {
+    state.rel = await data.release(release);
+  } catch (e) {
+    state.rel = { id: release, tag: true, programs: { tracks: [], collections: [] }, explore: { sections: [] }, items: [] };
+    show(
+      chrome(null, null),
+      el(
+        'main',
+        { class: 'page' },
+        el('p', { class: 'error', text: e.message }),
+        el('a', { href: `#/${data.ref()}/`, text: `← ${data.ref()}` }),
+      ),
+    );
+    return;
   }
 
   const ctx = { rel: state.rel, href: href(state.rel.id) };
@@ -234,6 +255,9 @@ async function route({ keepScroll = false } = {}) {
   // stops reading well past it. Mobile View is a grid of fixed 393px phones, and
   // that column fits two of them on any screen — so its page takes the window.
   let wide = false;
+  // The item on the page, if this is an item page: whether Mobile View applies
+  // depends on its type.
+  let onItem = null;
 
   if (!head) {
     active = '';
@@ -252,8 +276,9 @@ async function route({ keepScroll = false } = {}) {
   } else if (head === 'i') {
     const id = decodeURIComponent(arg || '');
     const item = await data.item(id);
+    onItem = item;
     const sibs = siblings(params.get('from'), id);
-    wide = mode() === 'mobile' && Boolean(item);
+    wide = mode() === 'mobile' && Boolean(item) && hasMobileView(item);
     body =
       wide
         ? el(
@@ -280,7 +305,7 @@ async function route({ keepScroll = false } = {}) {
   const caret = typing ? [searchField.selectionStart, searchField.selectionEnd] : null;
 
   const at = window.scrollY;
-  show(chrome(active), el('main', { class: `page${wide ? ' page-wide' : ''}` }, body));
+  show(chrome(active, onItem), el('main', { class: `page${wide ? ' page-wide' : ''}` }, body));
   // Moving the field into the new header takes it out of the document, and a
   // detached element is a blurred one. Put the cursor back where it was.
   if (typing) {
@@ -322,15 +347,10 @@ async function boot() {
     show(loadingScreen('Reading the file list…'));
     await data.loadTree();
 
-    if (!data.releases().length) {
-      show(
-        el('div', { class: 'centered' }, el('p', { class: 'error', text: 'No releases/<id>/release.json found in this repository.' })),
-      );
-      return;
-    }
-
+    // The branch unless the link names a release: it is what the app will get
+    // next, and the only view pictures can be written from.
     const wanted = parseHash().release;
-    const id = data.releases().includes(wanted) ? wanted : data.releases()[0];
+    const id = data.releases().includes(wanted) ? wanted : data.ref();
     state.rel = await data.release(id);
 
     const bar = el('div', { class: 'progress' }, el('div', { class: 'bar', style: 'width:0%' }));

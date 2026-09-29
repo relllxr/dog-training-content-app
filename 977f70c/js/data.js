@@ -3,38 +3,27 @@
 // Asset resolution follows docs/assets.md, including the two implicit links —
 // an item preview is found by name alone (`preview_<itemId>`), and a
 // troubleshooting card's file carries a `preview_` prefix its imageId does not.
+//
+// What the app shows is content-structure.json, and a release is a git tag on
+// it. So the composition is read in two places: at the branch, where it is
+// being prepared and where pictures are written, and at each release tag, as
+// it shipped. Items are always read at the branch.
 
 import * as gh from './gh.js';
 import * as cache from './cache.js';
 import { REF } from '../config.js';
-import { LAYOUT } from './layout.js';
-import { buildStructure, compareVersions, serializeStructure } from './structure.js';
-
-// Before app_content/, items and pictures sat at the top of the repository.
-// The reader is published ahead of the move so that nobody's page goes blank
-// in between, and a page open across it keeps reading; the tree says which
-// layout it is looking at. Remove once the move is on main.
-const LEGACY = {
-  items: 'content',
-  structure: null,
-  images: {
-    cover: 'images/covers',
-    screen: 'images/content',
-    preview: 'images/previews',
-    card: 'images/troubleshooting',
-  },
-  releases: 'releases',
-};
+import { LAYOUT, itemPictures } from './layout.js';
+import { compareVersions, isReleaseTag, readStructure } from './structure.js';
 
 const decoder = new TextDecoder();
 
 const state = {
   ref: REF,
-  layout: LAYOUT,
   head: null, // commit the file list was read at; null when the ref is not a branch
   files: new Map(), // path -> sha
   items: new Map(), // id   -> path
-  releases: [], // release ids, newest first
+  tags: [], // release tags, newest first
+  tagged: new Map(), // tag -> promise of its content-structure.json
   loaded: new Map(), // path -> parsed json
   urls: new Map(), // path -> object url
   inflight: new Map(),
@@ -42,15 +31,14 @@ const state = {
 
 export const ref = () => state.ref;
 export const head = () => state.head;
-export const releases = () => state.releases;
+/** What can be looked at: the branch first, then every release tag, newest first. */
+export const releases = () => [state.ref, ...state.tags];
 export const itemIds = () => [...state.items.keys()];
 export const hasFile = (path) => state.files.has(path);
 /** The folder items live in, for saying so on the page. */
-export const itemsDir = () => state.layout.items;
+export const itemsDir = () => LAYOUT.items;
 /** Where an item's JSON is, whether or not it exists yet. */
-export const itemFile = (id) => `${state.layout.items}/${id}.json`;
-/** Where a release's files are. */
-export const releaseFile = (id, name) => `${state.layout.releases}/${id}/${name}`;
+export const itemFile = (id) => `${LAYOUT.items}/${id}.json`;
 
 /** Reads the file list. Everything else is derived from it. */
 export async function loadTree() {
@@ -59,17 +47,12 @@ export async function loadTree() {
   // otherwise straddle someone else's push. A ref that is not a branch leaves
   // head null and uploading is off for that view.
   state.head = await newerHead(state.head, await gh.branchHead(state.ref).catch(() => null));
-  const data = await gh.tree(state.head || state.ref);
+  const [data, tags] = await Promise.all([gh.tree(state.head || state.ref), gh.tagNames().catch(() => [])]);
   state.files.clear();
   state.items.clear();
   state.loaded.clear();
-  const releases = new Set();
 
-  const moved = data.tree.some((entry) => entry.path.startsWith(`${LAYOUT.items}/`));
-  state.layout = moved ? LAYOUT : LEGACY;
-  const itemsAt = `${state.layout.items}/`;
-  const releasesAt = `${state.layout.releases}/`;
-
+  const itemsAt = `${LAYOUT.items}/`;
   for (const entry of data.tree) {
     if (entry.type !== 'blob') continue;
     state.files.set(entry.path, entry.sha);
@@ -77,14 +60,12 @@ export async function loadTree() {
       const item = entry.path.slice(itemsAt.length).match(/^([^/]+)\.json$/);
       if (item) state.items.set(item[1], entry.path);
     }
-    if (entry.path.startsWith(releasesAt)) {
-      const release = entry.path.slice(releasesAt.length).match(/^([^/]+)\/release\.json$/);
-      if (release) releases.add(release[1]);
-    }
   }
 
-  // v1.10 before v1.9, and v1.10 before v1.2 — compare version parts as numbers.
-  state.releases = [...releases].sort((a, b) => compareVersions(b, a));
+  // V1.12.2 before v1.11, and v1.10 before v1.9 — version parts compared as
+  // numbers, whatever the case of the v. content-v1.10 is a tag and not a
+  // release: it holds the snapshot from before app_content/ existed.
+  state.tags = tags.filter(isReleaseTag).sort((a, b) => compareVersions(b, a));
 
   if (data.truncated) {
     console.warn('The tree came back truncated; some files are missing from the index.');
@@ -162,40 +143,60 @@ export async function loadAllItems(onProgress) {
   );
 }
 
+/**
+ * A release as the views read it — `{ id, tag, programs, explore, items }`,
+ * see readStructure — from content-structure.json at the branch or at a tag.
+ *
+ * Read afresh on every call: the branch's file is patched in place when a card
+ * picture is written, and the collections have to say so on the next paint.
+ * It is a walk over one parsed file, not a request.
+ */
 export async function release(id) {
-  const manifest = await json(releaseFile(id, 'release.json'));
-  const [programs, explore] = await Promise.all([
-    json(releaseFile(id, manifest.programs || 'programs.json')),
-    json(releaseFile(id, manifest.explore || 'explore.json')),
-  ]);
-  return { id, manifest, programs, explore };
+  const tag = id !== state.ref;
+  if (tag && !state.tags.includes(id)) throw new Error(`${id} is not a release tag.`);
+  const structure = tag ? await structureAt(id) : await json(LAYOUT.structure);
+  return { id, tag, ...readStructure(structure) };
 }
 
 /**
- * content-structure.json, rebuilt, as a file for a commit — or null when the
- * commit does not need it.
- *
- * The file is built from the newest release and committed next to the content
- * the app pulls. A change to that release's composition therefore carries the
- * rebuilt file in the same commit; otherwise the branch would hold a structure
- * that disagrees with its own release, and the validator fails on exactly
- * that. `rel` is read after the JSON has been patched in place.
+ * content-structure.json as a tag holds it. One call, kept for the session —
+ * a pushed tag is never moved — and the bytes go into the blob cache under
+ * their sha like any other file, so a warm start answers from there.
  */
-export function structureFile(rel) {
-  const path = state.layout.structure;
-  if (!path || !rel || rel.id !== state.releases[0]) return null;
-  const structure = buildStructure(rel.programs, rel.explore);
-  const text = serializeStructure(structure);
-  return { path, text, json: structure, bytes: new TextEncoder().encode(text).buffer };
+function structureAt(tag) {
+  if (!state.tagged.has(tag)) {
+    const job = gh
+      .fileAt(LAYOUT.structure, tag)
+      .then(async (file) => {
+        let data = await cache.get(file.sha);
+        if (!data) {
+          data =
+            file.encoding === 'base64'
+              ? Uint8Array.from(atob(file.content.replace(/\s/g, '')), (c) => c.charCodeAt(0)).buffer
+              : await gh.blob(file.sha);
+          await cache.put(file.sha, data);
+        }
+        return JSON.parse(decoder.decode(data));
+      })
+      .catch((e) => {
+        state.tagged.delete(tag);
+        throw e.status === 404 ? new Error(`${tag} has no ${LAYOUT.structure}.`) : e;
+      });
+    state.tagged.set(tag, job);
+  }
+  return state.tagged.get(tag);
 }
+
+/** The file a card's imageId is written to: the branch's content-structure.json. */
+export const structurePath = () => LAYOUT.structure;
 
 // ------------------------------------------------------------------ assets
 
 const FOLDER = {
-  cover: (imageId) => `${state.layout.images.cover}/${imageId}`,
-  screen: (imageId) => `${state.layout.images.screen}/${imageId}`,
-  preview: (itemId) => `${state.layout.images.preview}/preview_${itemId}`,
-  card: (imageId) => `${state.layout.images.card}/preview_${imageId}`,
+  cover: (imageId) => `${LAYOUT.images.cover}/${imageId}`,
+  screen: (imageId) => `${LAYOUT.images.screen}/${imageId}`,
+  preview: (name) => `${LAYOUT.images.preview}/preview_${name}`,
+  card: (imageId) => `${LAYOUT.images.card}/preview_${imageId}`,
 };
 
 /** The file backing an imageId, preferring @2x — 2x phone width is enough here. */
@@ -217,24 +218,26 @@ export const assetStem = (kind, name) => FOLDER[kind](name);
  * reference an unlink is taking off, what is left pointing at it afterwards.
  *
  * The answer keeps to the folder the asset lives in: a cover and a screen
- * picture can share a name and still be two files. A preview is named by
- * nothing, and cards are looked for in the releases this page has read.
+ * picture can share a name and still be two files. Cards are looked for in the
+ * branch's content-structure.json — a tag's copy is what shipped, and redrawing
+ * a file on the branch does not reach it. An article's or a command's preview
+ * is named by nothing; the quiz preview is named by every quiz.
  */
 export function usesOfImageId(kind, imageId, except) {
   const out = [];
   const names = (object) => object && object !== except && object.imageId === imageId;
 
   if (kind === 'card') {
-    for (const id of state.releases) {
-      const manifest = state.loaded.get(releaseFile(id, 'release.json'));
-      if (!manifest) continue;
-      const rel = {
-        programs: state.loaded.get(releaseFile(id, manifest.programs || 'programs.json')),
-        explore: state.loaded.get(releaseFile(id, manifest.explore || 'explore.json')),
-      };
-      for (const collection of allCollections(rel)) {
-        if (names(collection)) out.push(`${collection.id} in ${id}`);
-      }
+    for (const collection of allCollections(readStructure(state.loaded.get(LAYOUT.structure)))) {
+      if (names(collection.card)) out.push(collection.id);
+    }
+    return out;
+  }
+  if (kind === 'preview') {
+    for (const [id, path] of state.items) {
+      const item = state.loaded.get(path);
+      // Only a preview an item names in its imageId: the one found by an id is that item's alone.
+      if (item && item.imageId === imageId && itemPictures(item).preview === imageId) out.push(id);
     }
     return out;
   }
@@ -244,7 +247,7 @@ export function usesOfImageId(kind, imageId, except) {
     const item = state.loaded.get(path);
     if (!item) continue;
     if (kind === 'cover') {
-      if (names(item)) out.push(`${id} cover`);
+      if (itemPictures(item).cover !== null && names(item)) out.push(`${id} cover`);
       continue;
     }
     for (const screen of item.screens || []) {

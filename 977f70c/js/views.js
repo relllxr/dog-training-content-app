@@ -4,6 +4,7 @@
 
 import * as data from './data.js';
 import * as upload from './upload.js';
+import { itemPictures } from './layout.js';
 import * as comments from './comments.js';
 import { threadButton, itemNoteBadge } from './thread.js';
 
@@ -112,7 +113,8 @@ export function imageSlot(kind, imageId, { ratio = '4 / 3', label = 'No image ye
 //
 // What each kind of picture is and where its name is written. `target` is the
 // live object inside the loaded JSON that carries `imageId`; a preview has no
-// target because nothing in any JSON names a preview.
+// target because its name is fixed — its item's id, or for a quiz the imageId
+// every quiz shares — and a drop redraws it rather than renaming anything.
 
 export const coverSlot = (item) => ({
   file: data.itemFile(item.id),
@@ -132,16 +134,22 @@ export const stepSlot = (item, step) => ({
   what: `${item.id} step ${step.index}`,
 });
 
-export const previewSlot = (itemId) => ({ file: null, target: null, what: `the preview of ${itemId}` });
+export const previewSlot = (item) => {
+  const { preview } = itemPictures(item);
+  return { file: null, target: null, what: preview === item.id ? `the preview of ${item.id}` : `the quiz preview ${preview}` };
+};
 
-// A card is the one slot whose name is part of the composition, so it carries
-// its release: changing it can mean rebuilding content-structure.json too.
-export const cardSlot = (ctx, collection) => ({
-  file: data.releaseFile(ctx.rel.id, ctx.rel.manifest.explore || 'explore.json'),
-  target: collection,
-  what: `the card picture of ${collection.id}`,
-  rel: ctx.rel,
-});
+// A card's name lives in content-structure.json, the file the app reads. Only
+// the branch's copy is written to: a tag is what shipped, and it never moves,
+// so a card seen at a tag takes no drop.
+export const cardSlot = (ctx, collection) =>
+  ctx.rel.tag
+    ? null
+    : {
+        file: data.structurePath(),
+        target: collection.card,
+        what: `the card picture of ${collection.id}`,
+      };
 
 // ------------------------------------------------------------- note anchors
 //
@@ -184,6 +192,53 @@ export const stepContext = (item, step) => ({
 
 const typeBadge = (type) => el('span', { class: `badge badge-${type}`, text: type });
 
+/** What the info screen is called on the page, per type. */
+const INFO_LABEL = { article: 'Article info', command: 'Info screen', quiz: 'Quiz info' };
+
+/** A quiz's screens are questions; everything else reads screens. */
+const screensWord = (item) => (item.type === 'quiz' ? 'questions' : 'screens');
+
+/**
+ * Whether the release on the page lists an item — and so whether the app shows
+ * it — said the way the page says it: a tag by name, the branch as the file.
+ */
+const listedIn = (rel) => (rel.tag ? rel.id : `${data.structurePath()} on ${rel.id}`);
+const notListed = (rel) => (rel.tag ? `not in ${rel.id}` : 'not listed');
+
+/**
+ * An item's preview. Found by its id alone for an article or a command, so a
+ * missing file there means "not drawn yet"; a quiz names its preview in its
+ * JSON, so a missing one is a broken link, drawn red like any other.
+ */
+function previewShot(item, options) {
+  const { preview } = itemPictures(item);
+  return imageSlot('preview', preview, { ...options, soft: preview === item.id, slot: previewSlot(item) });
+}
+
+/**
+ * A screen body as the phone reads it. Bodies are prose, with one exception: a
+ * line that starts with `•` is a point, and a run of them is one list — nine
+ * screens across four articles are an opening sentence and then the points.
+ * Drawn as text, the newlines collapse and the points run together into one
+ * paragraph. Any other line of its own is a paragraph. CRM and Mobile View both
+ * draw from this, each in its own type.
+ */
+export function bodyText(text = '') {
+  const nodes = [];
+  let list = null;
+  for (const line of text.split('\n')) {
+    const point = line.match(/^\s*•\s*(.*)$/);
+    if (point) {
+      if (!list) nodes.push((list = el('ul', { class: 'points' })));
+      list.append(el('li', { text: point[1] }));
+    } else {
+      list = null;
+      if (line.trim()) nodes.push(el('p', { text: line }));
+    }
+  }
+  return nodes;
+}
+
 function difficultyDots(level) {
   // The scale is five (schema/item.command.json: maximum 5), same as the paws in
   // Mobile View; v1.10 only ever reaches 4, so the fifth dot stays grey.
@@ -207,7 +262,7 @@ function itemCard(ctx, id, { from } = {}) {
   return el(
     'a',
     { class: 'card', href },
-    imageSlot('preview', id, { ratio: '1 / 1', label: 'No preview', soft: true, slot: previewSlot(id) }),
+    previewShot(item, { ratio: '1 / 1', label: 'No preview' }),
     el(
       'div',
       { class: 'card-body' },
@@ -218,7 +273,7 @@ function itemCard(ctx, id, { from } = {}) {
         { class: 'card-meta' },
         typeBadge(item.type),
         item.type === 'command' && item.difficulty ? difficultyDots(item.difficulty) : null,
-        el('span', { class: 'muted', text: `${item.screens?.length || 0} screens` }),
+        el('span', { class: 'muted', text: `${item.screens?.length || 0} ${screensWord(item)}` }),
         itemNoteBadge(id),
       ),
     ),
@@ -287,13 +342,11 @@ export function programsView(ctx) {
   return wrap;
 }
 
-// The order the Library Tab reads in. It lives here and not in
-// releases/<id>/explore.json because tools/build-structure.mjs carries section
-// order into the key order of content-structure.json, and CI compares that
-// against the file shipped in 1.10 key for key — reordering the data would fail
-// that round-trip check while changing nothing in Pawzi, whose Library tab
-// orders itself in code. When the app's own order has to change, this moves
-// into the data and the check is pinned to the release that changed it.
+// The order the Library Tab reads in. It lives here and not in the key order
+// of content-structure.json because Pawzi orders its own Library tab in code:
+// the file says troubleshooting, articles, commands, and the phone does not
+// read it that way. When the app starts taking its order from the file, this
+// goes.
 const EXPLORE_ORDER = ['troubleshooting', 'commands', 'articles'];
 
 /** Sections in reading order; anything unlisted keeps its place at the end. */
@@ -332,6 +385,18 @@ export function exploreView(ctx) {
 }
 
 /**
+ * Text reduced to its words, for search. An id is kebab-case and a title
+ * carries quotes — `sit-command`, "Sit" Command — and people type either the
+ * way they remember it, so both sides of a comparison drop case and everything
+ * between the letters: `sit command`, `Sit-Command` and `"sit` all find it.
+ */
+const words = (text) =>
+  (text || '')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim();
+
+/**
  * The flat list of every item file, filtered by the query.
  *
  * The query arrives from the route — `#/<release>/library?q=…` — and the field
@@ -339,7 +404,7 @@ export function exploreView(ctx) {
  * view holds no field of its own: one query, one place it is written down.
  */
 export function libraryView(ctx, query = '') {
-  const shipped = new Set(ctx.rel.manifest.items || []);
+  const shipped = new Set(ctx.rel.items);
   const ids = data.itemIds().sort();
 
   const results = el('div', {});
@@ -347,21 +412,27 @@ export function libraryView(ctx, query = '') {
   const unreleased = ids.filter((id) => !shipped.has(id));
 
   function paint(query) {
-    const q = query.trim().toLowerCase();
-    const match = (id) => {
-      if (!q) return true;
+    const q = words(query);
+    // An item is found by its name — the id or the title — or, failing that,
+    // by its description. A name outranks a description: `sit` is looking for
+    // "Sit" Command, not for the seven articles that mention sitting, so those
+    // come after every name that matched, in a section that says why they are
+    // there.
+    const found = (id) => {
       const item = data.itemSync(id);
-      return (
-        id.includes(q) ||
-        (item?.title || '').toLowerCase().includes(q) ||
-        (item?.contentDescription || '').toLowerCase().includes(q)
-      );
+      if (!q || words(id).includes(q) || words(item?.title).includes(q)) return 'name';
+      if (words(item?.contentDescription).includes(q)) return 'description';
+      return null;
     };
-    const visible = ids.filter(match);
+    const hits = new Map(ids.map((id) => [id, found(id)]));
+    const named = ids.filter((id) => hits.get(id) === 'name');
+    const described = ids.filter((id) => hits.get(id) === 'description');
     const groups = [
-      ['Articles', visible.filter((id) => data.itemSync(id)?.type === 'article')],
-      ['Commands', visible.filter((id) => data.itemSync(id)?.type === 'command')],
-      ['Other types', visible.filter((id) => !['article', 'command'].includes(data.itemSync(id)?.type))],
+      ['Articles', named.filter((id) => data.itemSync(id)?.type === 'article')],
+      ['Commands', named.filter((id) => data.itemSync(id)?.type === 'command')],
+      ['Quizzes', named.filter((id) => data.itemSync(id)?.type === 'quiz')],
+      ['Other types', named.filter((id) => !['article', 'command', 'quiz'].includes(data.itemSync(id)?.type))],
+      ['Only in the description', described],
     ];
 
     results.replaceChildren();
@@ -370,7 +441,7 @@ export function libraryView(ctx, query = '') {
         el(
           'p',
           { class: 'note' },
-          `${unreleased.length} items are in ${data.itemsDir()}/ but not in ${ctx.rel.id}: `,
+          `${unreleased.length} items are in ${data.itemsDir()}/ but not in ${listedIn(ctx.rel)}: `,
           el('code', { text: unreleased.join(', ') }),
         ),
       );
@@ -390,7 +461,7 @@ export function libraryView(ctx, query = '') {
                 card.classList.add('card-unreleased');
                 card
                   .querySelector('.card-meta')
-                  ?.append(el('span', { class: 'badge badge-draft', text: 'not in release' }));
+                  ?.append(el('span', { class: 'badge badge-draft', text: notListed(ctx.rel) }));
               }
               return card;
             }),
@@ -398,7 +469,7 @@ export function libraryView(ctx, query = '') {
         ),
       );
     }
-    if (!visible.length) results.append(el('p', { class: 'note', text: 'Nothing matches that.' }));
+    if (!named.length && !described.length) results.append(el('p', { class: 'note', text: 'Nothing matches that.' }));
   }
 
   paint(query);
@@ -463,8 +534,10 @@ export function itemView(ctx, item, id, siblings) {
 
   // The head is the info screen in CRM clothing — same cover, title,
   // description and facts — so it carries the info-screen note and answers to
-  // the same anchor the Mobile View phone does.
+  // the same anchor the Mobile View phone does. A quiz has no cover: the app
+  // draws its info screen, so its column holds the preview instead.
   const info = itemContext(item);
+  const quiz = item.type === 'quiz';
   const head = el(
     'header',
     { class: 'item-head', dataset: { anchor: info.anchor } },
@@ -474,10 +547,12 @@ export function itemView(ctx, item, id, siblings) {
       el(
         'div',
         { class: 'info-top' },
-        el('span', { class: 'phone-index', text: item.type === 'command' ? 'Info screen' : 'Article info' }),
+        el('span', { class: 'phone-index', text: INFO_LABEL[item.type] || 'Info screen' }),
         threadButton(info, { compact: true }),
       ),
-      imageSlot('cover', item.imageId, { ratio: '4 / 3', label: 'No cover yet', slot: coverSlot(item) }),
+      quiz
+        ? [previewShot(item, { ratio: '1 / 1', label: 'No preview' }), quizPreviewNote(item)]
+        : imageSlot('cover', item.imageId, { ratio: '4 / 3', label: 'No cover yet', slot: coverSlot(item) }),
     ),
     el(
       'div',
@@ -494,39 +569,36 @@ export function itemView(ctx, item, id, siblings) {
             el('div', {}, el('dt', { text: 'Training time' }), el('dd', { text: item.trainingTime || '—' })),
           )
         : null,
-      el(
-        'div',
-        { class: 'preview-strip' },
-        el('span', { class: 'muted', text: 'Preview' }),
-        imageSlot('preview', item.id, { ratio: '1 / 1', label: 'None', soft: true, slot: previewSlot(item.id) }),
-      ),
+      quiz
+        ? el(
+            'dl',
+            { class: 'facts' },
+            el('div', {}, el('dt', { text: 'Time' }), el('dd', { text: item.time || '—' })),
+            el('div', {}, el('dt', { text: 'Questions' }), el('dd', { text: String(item.screens?.length || 0) })),
+            el(
+              'div',
+              {},
+              el('dt', { text: 'Topics' }),
+              el('dd', { class: 'topics' }, (item.topics || []).map((topic) => el('span', { class: 'chip', text: topic }))),
+            ),
+          )
+        : null,
+      quiz
+        ? null
+        : el(
+            'div',
+            { class: 'preview-strip' },
+            el('span', { class: 'muted', text: 'Preview' }),
+            previewShot(item, { ratio: '1 / 1', label: 'None' }),
+          ),
     ),
   );
 
+  const card = quiz ? questionCard : readerCard;
   const screens = el(
     'div',
     { class: 'screens' },
-    (item.screens || []).map((screen, index) => {
-      const context = screenContext(item, screen, index);
-      return el(
-        'article',
-        { class: 'phone', dataset: { anchor: context.anchor } },
-        el(
-          'div',
-          { class: 'phone-top' },
-          el('span', { class: 'phone-index', text: `${index + 1}/${item.screens.length}` }),
-          el('code', { class: 'phone-id', text: screen.id }),
-          threadButton(context, { compact: true }),
-        ),
-        imageSlot('screen', screen.imageId, { ratio: '1 / 1', slot: screenSlot(item, screen) }),
-        el(
-          'div',
-          { class: 'phone-text' },
-          el('h3', { text: screen.title }),
-          el('p', { text: screen.body }),
-        ),
-      );
-    }),
+    (item.screens || []).map((screen, index) => card(item, screen, index)),
   );
 
   const steps = item.steps?.length
@@ -562,10 +634,75 @@ export function itemView(ctx, item, id, siblings) {
     // hides. This line is that title, and it is shown only then.
     el('div', { class: 'focus-crumb' }, el('code', { text: item.id }), el('span', { text: item.title })),
     head,
-    section(`Screens`, `${item.screens?.length || 0}`, screens),
+    section(quiz ? 'Questions' : 'Screens', `${item.screens?.length || 0}`, screens),
     steps,
     siblingNav(ctx, siblings),
   );
+}
+
+/** The top of a screen card: where it is in the item, its id, and its note button. */
+function phoneTop(item, screen, index, context) {
+  return el(
+    'div',
+    { class: 'phone-top' },
+    el('span', { class: 'phone-index', text: `${index + 1}/${item.screens.length}` }),
+    el('code', { class: 'phone-id', text: screen.id }),
+    threadButton(context, { compact: true }),
+  );
+}
+
+/** One reader screen of an article or a command. */
+function readerCard(item, screen, index) {
+  const context = screenContext(item, screen, index);
+  return el(
+    'article',
+    { class: 'phone', dataset: { anchor: context.anchor } },
+    phoneTop(item, screen, index, context),
+    imageSlot('screen', screen.imageId, { ratio: '1 / 1', slot: screenSlot(item, screen) }),
+    el('div', { class: 'phone-text' }, el('h3', { text: screen.title }), bodyText(screen.body)),
+  );
+}
+
+/**
+ * One quiz question: the picture it may carry, the question, and the answers
+ * in the order the app offers them, the correct one marked. A question takes
+ * notes and pictures like any screen — it is one, to everything but the app.
+ */
+function questionCard(item, screen, index) {
+  const context = screenContext(item, screen, index);
+  return el(
+    'article',
+    { class: 'phone', dataset: { anchor: context.anchor } },
+    phoneTop(item, screen, index, context),
+    imageSlot('screen', screen.imageId, { ratio: '1 / 1', slot: screenSlot(item, screen) }),
+    el(
+      'div',
+      { class: 'phone-text' },
+      el('h3', { text: screen.title }),
+      el(
+        'ol',
+        { class: 'answers' },
+        (screen.answers || []).map((answer) =>
+          el('li', {
+            class: `answer${answer.isCorrect ? ' answer-correct' : ''}`,
+            title: answer.isCorrect ? 'The correct answer' : null,
+            text: answer.title,
+          }),
+        ),
+      ),
+    ),
+  );
+}
+
+/** Says when the quiz preview is one picture on several quizzes, so a redraw is not a surprise. */
+function quizPreviewNote(item) {
+  const { preview } = itemPictures(item);
+  if (!preview) return null;
+  const sharing = data.usesOfImageId('preview', preview).length;
+  return el('p', {
+    class: 'muted small',
+    text: sharing > 1 ? `The preview, preview_${preview} — shared by ${sharing} quizzes.` : `The preview, preview_${preview}.`,
+  });
 }
 
 /** Where an item page goes back to: the collection it was opened from, else the flat item list. */
@@ -588,14 +725,20 @@ export function siblingNav(ctx, siblings) {
 
 /** The one-line identity of an item: type, release standing, id. */
 export function itemMeta(ctx, item) {
-  const shipped = (ctx.rel.manifest.items || []).includes(item.id);
+  const shipped = ctx.rel.items.includes(item.id);
   // No note button here: a note is written about a screen, and the screen this
   // line sits above is the info screen, which carries its own button.
   return el(
     'div',
     { class: 'page-meta' },
     typeBadge(item.type),
-    shipped ? null : el('span', { class: 'badge badge-draft', text: `not in ${ctx.rel.id}` }),
+    shipped
+      ? null
+      : el('span', {
+          class: 'badge badge-draft',
+          text: notListed(ctx.rel),
+          title: `${listedIn(ctx.rel)} does not list it, so the app does not show it`,
+        }),
     el('code', { class: 'muted', text: item.id }),
   );
 }

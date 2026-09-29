@@ -187,6 +187,7 @@ button.mode.mode-on { background: var(--accent-soft); color: var(--accent); font
   white-space: nowrap;
 }
 .badge-command { background: var(--accent-soft); color: var(--accent); }
+.badge-quiz { background: var(--text); color: var(--bg); }
 .badge-draft { background: var(--warn-soft); color: var(--warn); }
 
 .dots { display: inline-flex; gap: 3px; align-items: center; }
@@ -404,6 +405,8 @@ button.mode.mode-on { background: var(--accent-soft); color: var(--accent); font
 .facts div { display: flex; flex-direction: column; gap: 0.2rem; }
 .facts dt { font-size: 11px; letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); }
 .facts dd { margin: 0; font-size: 14px; }
+.facts dd.topics { display: flex; flex-wrap: wrap; gap: 0.3rem; }
+.item-cover .small { font-size: 12px; }
 
 .preview-strip { display: flex; align-items: center; gap: 0.6rem; margin-top: auto; font-size: 12px; }
 .preview-strip .shot { width: 56px; border-radius: 8px; flex: none; }
@@ -431,6 +434,12 @@ button.mode.mode-on { background: var(--accent-soft); color: var(--accent); font
 .phone-text .points { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 0.3rem; font-size: 14px; }
 .phone-text .points li { display: flex; align-items: baseline; gap: 0.45rem; }
 .phone-text .points li::before { content: '•'; flex: none; color: var(--muted); font-weight: 700; }
+/* A quiz question's answers, in the app's order; the correct one is marked. */
+.phone-text .answers { margin: 0.25rem 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 0.35rem; font-size: 14px; }
+.phone-text .answer { display: flex; align-items: baseline; gap: 0.5rem; padding: 0.4rem 0.65rem; border: 1px solid var(--line); border-radius: 8px; }
+.phone-text .answer::before { content: '○'; flex: none; color: var(--muted); }
+.phone-text .answer-correct { border-color: var(--accent); background: var(--accent-soft); }
+.phone-text .answer-correct::before { content: '✓'; color: var(--accent); font-weight: 700; }
 
 .steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 1rem; }
 .step {
