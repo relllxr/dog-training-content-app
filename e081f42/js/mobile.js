@@ -348,6 +348,13 @@ const slot = (label, id, screen, note, anchor) =>
     screen,
   );
 
+/**
+ * Whether there are mockups to draw the item in. A quiz has none yet: its info
+ * screen and its questions are the app's own screens, not the reader's, so it
+ * is read in CRM only.
+ */
+export const hasMobileView = (item) => item.type === 'article' || item.type === 'command';
+
 export function mobileItemView(ctx, item, id) {
   const phones = el('div', { class: 'mv' });
 

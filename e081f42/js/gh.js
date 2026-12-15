@@ -181,6 +181,12 @@ export async function tree(ref) {
   return res.json();
 }
 
+/** Every tag's name. A release is a tag, so this is the list of releases, and one call. */
+export async function tagNames() {
+  const res = await request(`${base()}/git/matching-refs/tags`, 'application/vnd.github+json');
+  return (await res.json()).map((entry) => entry.ref.replace(/^refs\/tags\//, ''));
+}
+
 /** Raw bytes of a blob. Blobs are content-addressed, so callers can cache forever. */
 export async function blob(sha) {
   const res = await request(`${base()}/git/blobs/${sha}`, 'application/vnd.github.raw', {
